@@ -1,0 +1,279 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Models\Program;
+use App\Models\School;
+use App\Models\Department;
+use App\Models\DegreeType;
+use Illuminate\Http\Request;
+use Illuminate\Validation\Rule;
+use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\Storage;
+
+class ProgramController extends Controller
+{
+    // =========================
+    // ADMIN
+    // =========================
+
+    public function programList()
+    {
+        $programs = Program::with(['department.school'])
+            ->orderBy('name')
+            ->get();
+
+        return view('layouts.university.programslist', compact('programs'));
+    }
+
+    public function adminIndex(Request $request)
+    {
+        $schoolId = $request->get('school_id');
+        $deptId   = $request->get('department_id');
+        $degreeId = $request->get('degree_types_id');
+        $q        = trim((string) $request->get('q'));
+
+        $programs = Program::query()
+            ->with(['department.school', 'degreeType'])
+            ->when($q, fn ($query) =>
+                $query->where('name', 'like', "%{$q}%")
+            )
+            ->when($schoolId, fn ($query) =>
+                $query->whereHas('department', fn ($d) => $d->where('school_id', $schoolId))
+            )
+            ->when($deptId, fn ($query) => $query->where('department_id', $deptId))
+            ->when($degreeId, fn ($query) => $query->where('degree_types_id', $degreeId))
+            ->latest()
+            ->paginate(10)
+            ->withQueryString();
+
+        $schools = School::orderBy('name')->get(['id', 'name']);
+
+        $departments = Department::query()
+            ->when($schoolId, fn ($q) => $q->where('school_id', $schoolId))
+            ->orderBy('name')
+            ->get(['id', 'name', 'school_id']);
+
+        $degreeTypes = DegreeType::orderBy('name')->get(['id', 'name']);
+
+        return view('programs.admin.index', compact(
+            'programs',
+            'schools',
+            'departments',
+            'degreeTypes',
+            'schoolId',
+            'deptId',
+            'degreeId',
+            'q'
+        ));
+    }
+
+    public function adminCreate()
+    {
+        $schools = School::orderBy('name')->get(['id', 'name']);
+        $degreeTypes = DegreeType::orderBy('name')->get(['id', 'name']);
+
+        return view('programs.admin.create', compact('schools', 'degreeTypes'));
+    }
+
+    public function adminStore(Request $request)
+    {
+        $data = $request->validate([
+            'school_id' => ['required', 'exists:schools,id'],
+            'department_id' => [
+                'required',
+                Rule::exists('departments', 'id')->where(fn ($q) =>
+                    $q->where('school_id', $request->school_id)
+                ),
+            ],
+            'degree_types_id' => ['required', 'exists:degree_types,id'],
+            'name' => ['required', 'string', 'max:255'],
+            'description' => ['nullable', 'string'],
+            'image' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:2048'],
+        ]);
+
+        if ($request->hasFile('image')) {
+            $data['image'] = $request->file('image')->store('programs', 'public');
+        }
+
+        unset($data['school_id']);
+
+        Program::create($data);
+
+        return redirect()
+            ->route('admin.programs.index')
+            ->with('success', 'Хөтөлбөр амжилттай бүртгэгдлээ');
+    }
+
+    public function adminEdit(Program $program)
+    {
+        $program->load(['department.school', 'degreeType']);
+
+        $schools = School::orderBy('name')->get(['id', 'name']);
+        $degreeTypes = DegreeType::orderBy('name')->get(['id', 'name']);
+
+        $departments = Department::where('school_id', $program->department->school_id)
+            ->orderBy('name')
+            ->get(['id', 'name']);
+
+        return view('programs.admin.edit', compact('program', 'schools', 'departments', 'degreeTypes'));
+    }
+
+    public function adminUpdate(Request $request, Program $program)
+    {
+        $schoolId = $request->get('school_id');
+
+        $data = $request->validate([
+            'school_id' => ['required', 'exists:schools,id'],
+            'department_id' => [
+                'required',
+                Rule::exists('departments', 'id')->where(fn ($q) =>
+                    $q->where('school_id', $schoolId)
+                ),
+            ],
+            'degree_types_id' => ['required', 'exists:degree_types,id'],
+            'name' => ['required', 'string', 'max:255'],
+            'description' => ['nullable', 'string'],
+            'image' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:2048'],
+        ]);
+
+        if ($request->hasFile('image')) {
+            if ($program->image && Storage::disk('public')->exists($program->image)) {
+                Storage::disk('public')->delete($program->image);
+            }
+
+            $data['image'] = $request->file('image')->store('programs', 'public');
+        }
+
+        unset($data['school_id']);
+
+        $program->update($data);
+
+        return redirect()
+            ->route('admin.programs.index')
+            ->with('success', 'Хөтөлбөр шинэчлэгдлээ');
+    }
+
+    public function adminDestroy(Program $program)
+    {
+        if ($program->image && Storage::disk('public')->exists($program->image)) {
+            Storage::disk('public')->delete($program->image);
+        }
+
+        $program->delete();
+
+        return redirect()
+            ->route('admin.programs.index')
+            ->with('success', 'Хөтөлбөр устлаа');
+    }
+
+    // =========================
+    // TEACHER
+    // =========================
+
+    public function teacherIndex(Request $request)
+    {
+        $user = $request->user();
+
+        $programs = Program::query()
+            ->with(['degreeType'])
+            ->where('department_id', $user->department_id)
+            ->latest()
+            ->paginate(10);
+
+        return view('programs.teacher.index', compact('programs'));
+    }
+
+    public function teacherCreate(Request $request)
+    {
+        $user = $request->user();
+
+        if (!$user->department_id) {
+            abort(403, 'Teacher has no department assigned.');
+        }
+
+        $department = Department::with('school')->findOrFail($user->department_id);
+        $degreeTypes = DegreeType::orderBy('name')->get(['id', 'name']);
+
+        return view('programs.teacher.create', compact('department', 'degreeTypes'));
+    }
+
+    public function teacherStore(Request $request)
+    {
+        $user = $request->user();
+
+        if (!$user->department_id) {
+            abort(403, 'Teacher has no department assigned.');
+        }
+
+        $data = $request->validate([
+            'degree_types_id' => ['required', 'exists:degree_types,id'],
+            'name' => ['required', 'string', 'max:255'],
+            'description' => ['nullable', 'string'],
+            'image' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:2048'],
+        ]);
+
+        if ($request->hasFile('image')) {
+            $data['image'] = $request->file('image')->store('programs', 'public');
+        }
+
+        $data['department_id'] = $user->department_id;
+
+        Program::create($data);
+
+        return redirect()
+            ->route('teacher.programs.index')
+            ->with('success', 'Хөтөлбөр амжилттай бүртгэгдлээ');
+    }
+
+    public function teacherEdit(Request $request, Program $program)
+    {
+        Gate::authorize('update', $program);
+
+        $program->load(['degreeType', 'department.school']);
+        $degreeTypes = DegreeType::orderBy('name')->get(['id', 'name']);
+
+        return view('programs.teacher.edit', compact('program', 'degreeTypes'));
+    }
+
+    public function teacherUpdate(Request $request, Program $program)
+    {
+        Gate::authorize('update', $program);
+
+        $data = $request->validate([
+            'degree_types_id' => ['required', 'exists:degree_types,id'],
+            'name' => ['required', 'string', 'max:255'],
+            'description' => ['nullable', 'string'],
+            'image' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:2048'],
+        ]);
+
+        if ($request->hasFile('image')) {
+            if ($program->image && Storage::disk('public')->exists($program->image)) {
+                Storage::disk('public')->delete($program->image);
+            }
+
+            $data['image'] = $request->file('image')->store('programs', 'public');
+        }
+
+        $program->update($data);
+
+        return redirect()
+            ->route('teacher.programs.index')
+            ->with('success', 'Хөтөлбөр шинэчлэгдлээ');
+    }
+
+    public function teacherDestroy(Request $request, Program $program)
+    {
+        Gate::authorize('delete', $program);
+
+        if ($program->image && Storage::disk('public')->exists($program->image)) {
+            Storage::disk('public')->delete($program->image);
+        }
+
+        $program->delete();
+
+        return redirect()
+            ->route('teacher.programs.index')
+            ->with('success', 'Хөтөлбөр устлаа');
+    }
+}

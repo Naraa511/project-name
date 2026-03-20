@@ -1,0 +1,185 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Models\Department;
+use App\Models\DepartmentMenu;
+use Illuminate\Http\Request;
+use Illuminate\Validation\Rule;
+
+class DepartmentMenuController extends Controller
+{
+    public function publicShow(Department $department)
+    {
+        $department->load('programs');
+
+        $menus = $department->menus()
+            ->with('children')
+            ->get();
+
+        return view('DepartmentPage.show', compact('department', 'menus'));
+    }
+    public function index()
+    {
+        $this->authorize('viewAny', DepartmentMenu::class);
+
+        $user = auth()->user();
+
+        $query = DepartmentMenu::with(['department', 'parent'])
+            ->orderBy('department_id')
+            ->orderBy('sort_order');
+
+        if ($user->role?->name === 'teacher') {
+            $query->where('department_id', $user->department_id);
+        }
+
+        $menus = $query->get();
+
+        return view('department_menus.index', compact('menus'));
+    }
+
+    public function create()
+    {
+        $this->authorize('create', DepartmentMenu::class);
+
+        $user = auth()->user();
+
+        $departments = $user->role?->name === 'admin'
+            ? Department::orderBy('name')->get()
+            : Department::where('id', $user->department_id)->get();
+
+        $parents = DepartmentMenu::when($user->role?->name === 'teacher', function ($q) use ($user) {
+                $q->where('department_id', $user->department_id);
+            })
+            ->whereNull('parent_id')
+            ->orderBy('name')
+            ->get();
+
+        return view('department_menus.create', compact('departments', 'parents'));
+    }
+
+    public function store(Request $request)
+    {
+        $this->authorize('create', DepartmentMenu::class);
+
+        $user = auth()->user();
+
+        $allowedDepartmentIds = $user->role?->name === 'admin'
+            ? Department::pluck('id')->toArray()
+            : [$user->department_id];
+
+        $data = $request->validate([
+            'name' => ['required', 'string', 'max:255'],
+            'url' => ['nullable', 'string', 'max:255'],
+            'department_id' => ['required', Rule::in($allowedDepartmentIds)],
+            'parent_id' => ['nullable', 'exists:department_menus,id'],
+            'sort_order' => ['nullable', 'integer'],
+            'is_active' => ['nullable', 'boolean'],
+        ]);
+
+        if ($user->role?->name === 'teacher') {
+            $data['department_id'] = $user->department_id;
+        }
+
+        if (!empty($data['parent_id'])) {
+            $parent = DepartmentMenu::findOrFail($data['parent_id']);
+
+            if ((int)$parent->department_id !== (int)$data['department_id']) {
+                return back()->withErrors([
+                    'parent_id' => 'Parent menu нь ижил department-д байх ёстой.',
+                ])->withInput();
+            }
+        }
+
+        $data['sort_order'] = $data['sort_order'] ?? 0;
+        $data['is_active'] = $request->boolean('is_active');
+
+        DepartmentMenu::create($data);
+
+        return redirect()->route('department-menus.index')
+            ->with('success', 'Menu амжилттай нэмэгдлээ.');
+    }
+
+    public function edit(DepartmentMenu $departmentMenu)
+    {
+        $this->authorize('update', $departmentMenu);
+
+        $user = auth()->user();
+
+        $departments = $user->role?->name === 'admin'
+            ? Department::orderBy('name')->get()
+            : Department::where('id', $user->department_id)->get();
+
+        $parents = DepartmentMenu::where('id', '!=', $departmentMenu->id)
+            ->whereNull('parent_id')
+            ->when($user->role?->name === 'teacher', function ($q) use ($user) {
+                $q->where('department_id', $user->department_id);
+            })
+            ->orderBy('name')
+            ->get();
+
+        return view('department_menus.edit', compact('departmentMenu', 'departments', 'parents'));
+    }
+
+    public function update(Request $request, DepartmentMenu $departmentMenu)
+    {
+        $this->authorize('update', $departmentMenu);
+
+        $user = auth()->user();
+
+        $allowedDepartmentIds = $user->role?->name === 'admin'
+            ? Department::pluck('id')->toArray()
+            : [$user->department_id];
+
+        $data = $request->validate([
+            'name' => ['required', 'string', 'max:255'],
+            'url' => ['nullable', 'string', 'max:255'],
+            'department_id' => ['required', Rule::in($allowedDepartmentIds)],
+            'parent_id' => ['nullable', 'exists:department_menus,id'],
+            'sort_order' => ['nullable', 'integer'],
+            'is_active' => ['nullable', 'boolean'],
+        ]);
+
+        if ($user->role?->name === 'teacher') {
+            $data['department_id'] = $user->department_id;
+        }
+
+        if (!empty($data['parent_id'])) {
+            $parent = DepartmentMenu::findOrFail($data['parent_id']);
+
+            if ($parent->id === $departmentMenu->id) {
+                return back()->withErrors([
+                    'parent_id' => 'Menu өөрөө өөрийнхөө parent байж болохгүй.',
+                ])->withInput();
+            }
+
+            if ((int)$parent->department_id !== (int)$data['department_id']) {
+                return back()->withErrors([
+                    'parent_id' => 'Parent menu нь ижил department-д байх ёстой.',
+                ])->withInput();
+            }
+        }
+
+        $data['sort_order'] = $data['sort_order'] ?? 0;
+        $data['is_active'] = $request->boolean('is_active');
+
+        $departmentMenu->update($data);
+
+        return redirect()->route('department-menus.index')
+            ->with('success', 'Menu амжилттай шинэчлэгдлээ.');
+    }
+    public function destroy(DepartmentMenu $departmentMenu)
+    {
+        $this->authorize('delete', $departmentMenu);
+
+        if ($departmentMenu->children()->exists()) {
+            return redirect()->route('department-menus.index')
+                ->with('error', 'Child menu-тай тул устгах боломжгүй.');
+        }
+
+        $departmentMenu->delete();
+
+        return redirect()->route('department-menus.index')
+            ->with('success', 'Menu устгагдлаа.');
+    }
+}

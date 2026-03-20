@@ -1,0 +1,50 @@
+<x-app-layout>
+    <x-slot name="header">
+        <div class="flex items-center justify-between">
+            <h2 class="text-2xl font-bold text-gray-800 dark:text-gray-200">
+                Админ самбар
+            </h2>
+
+            <span class="text-sm text-gray-500">
+                Системийн удирдлага
+            </span>
+        </div>
+    </x-slot>
+
+    <div class="py-8 bg-gray-50 dark:bg-gray-900">
+        <div class="mx-auto max-w-7xl sm:px-6 lg:px-8">
+
+            <div class="grid grid-cols-1 gap-6 lg:grid-cols-12">
+
+                {{-- SIDEBAR --}}
+                @include('dashboards.admin-sidebar');
+
+
+                {{-- MAIN CONTENT --}}
+                <main class="lg:col-span-9">
+
+                    <div class="grid gap-6">
+
+                        {{-- Welcome card --}}
+                        <div class="p-6 text-white shadow-lg bg-gradient-to-r from-sky-500 to-cyan-500 rounded-xl">
+
+                            <h3 class="text-lg font-semibold">
+                                Тавтай морил 
+                            </h3>
+
+                            <p class="mt-2 text-sm opacity-90">
+                                <b>{{ auth()->user()->username ?? auth()->user()->name }}</b>
+                                таны админ самбарт.
+                            </p>
+
+                        </div>
+
+                    </div>
+
+                </main>
+
+            </div>
+
+        </div>
+    </div>
+</x-app-layout>
